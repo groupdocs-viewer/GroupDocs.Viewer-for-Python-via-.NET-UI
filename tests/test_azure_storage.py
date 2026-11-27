@@ -159,6 +159,61 @@ async def test_write_strips_path_separators(fake_container):
     assert "escape.txt" in container.blobs
 
 
+# The Azure SDK resolves ".." in blob URLs: "../other/file.docx" would read
+# "file.docx" from the "other" container of the same storage account.
+
+
+def _counting(factory):
+    """Wrap a container factory to count the containers opened, i.e. requests sent."""
+    opened: list[bool] = []
+
+    @asynccontextmanager
+    async def counting_factory():
+        opened.append(True)
+        async with factory() as container:
+            yield container
+
+    return opened, counting_factory
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "file_path", ["..", "../other/secret.txt", "folder/../../other/secret.txt"]
+)
+async def test_read_file_with_parent_segments_raises_without_sending_request(
+    fake_container, file_path
+):
+    container, factory = fake_container
+    container.blobs["other/secret.txt"] = b"secret"
+    opened, counting_factory = _counting(factory)
+    storage = AzureBlobFileStorage("c", container_factory=counting_factory)
+    with pytest.raises(PermissionError):
+        await storage.read_file(file_path)
+    assert opened == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("file_name", ["..", "sub/..", "..\\"])
+async def test_write_file_with_parent_segments_raises_without_sending_request(
+    fake_container, file_name
+):
+    container, factory = fake_container
+    opened, counting_factory = _counting(factory)
+    storage = AzureBlobFileStorage("c", container_factory=counting_factory)
+    with pytest.raises(PermissionError):
+        await storage.write_file(file_name, b"x", rewrite=True)
+    assert opened == []
+    assert container.blobs == {}
+
+
+@pytest.mark.asyncio
+async def test_read_file_with_nested_path_reads_the_blob_under_the_prefix(fake_container):
+    container, factory = fake_container
+    container.blobs["docs/folder/a.docx"] = b"nested"
+    storage = AzureBlobFileStorage("c", prefix="docs", container_factory=factory)
+    assert await storage.read_file("folder/a.docx") == b"nested"
+
+
 def test_construction_without_anything_raises():
     storage = AzureBlobFileStorage("c")
 

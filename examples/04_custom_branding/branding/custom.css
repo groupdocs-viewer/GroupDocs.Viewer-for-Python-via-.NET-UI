@@ -1,5 +1,15 @@
-/* Custom CSS overrides for the GroupDocs Viewer SPA chrome. */
+/* Custom CSS overrides for the GroupDocs Viewer SPA chrome.
+ *
+ * The viewer has a light and a dark theme. Light colors go under :root and
+ * dark colors under :root[data-theme="dark"], which takes precedence over the
+ * dark theme's own colors.
+ */
 :root {
   --c-bg-brand: #1e3a8a;
   --c-bg-brand-hover: #1e293b;
+}
+
+:root[data-theme="dark"] {
+  --c-bg-brand: #60a5fa;
+  --c-bg-brand-hover: #93c5fd;
 }

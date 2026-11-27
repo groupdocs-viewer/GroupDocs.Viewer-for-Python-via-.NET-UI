@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from pathlib import PurePosixPath
 from typing import Any
 
+from groupdocs_viewer_ui.storage.paths import ensure_no_parent_segments
 from groupdocs_viewer_ui.storage.protocol import FileSystemEntry
 
 
@@ -19,6 +20,10 @@ class AzureBlobFileStorage:
 
     Provide either a ``connection_string`` (we'll build the container client
     for you) or a custom ``container_factory`` for SAS-token wiring or tests.
+
+    Blob names come from the client: a path with a ``..`` segment raises
+    ``PermissionError`` before any request is sent, as the blob URL would
+    resolve it and could reach another container of the storage account.
     """
 
     def __init__(
@@ -73,8 +78,9 @@ class AzureBlobFileStorage:
         return dirs + files
 
     async def read_file(self, file_path: str) -> bytes:
+        key = self._key(ensure_no_parent_segments(file_path))
         async with self._container_cm() as container:
-            blob = container.get_blob_client(self._key(file_path))
+            blob = container.get_blob_client(key)
             stream = await blob.download_blob()
             # azure-storage-blob's StorageStreamDownloader returns Any from readall().
             return await stream.readall()  # type: ignore[no-any-return]
@@ -82,7 +88,10 @@ class AzureBlobFileStorage:
     async def write_file(
         self, file_name: str, data: bytes, *, rewrite: bool = False
     ) -> str:
-        clean_name = PurePosixPath(file_name.replace("\\", "/")).name
+        # A name of ".." survives the strip, so it is refused.
+        clean_name = ensure_no_parent_segments(
+            PurePosixPath(file_name.replace("\\", "/")).name
+        )
         async with self._container_cm() as container:
             target_name = (
                 clean_name if rewrite else await self._next_free_name(container, clean_name)

@@ -4,11 +4,18 @@ Mirrors the .NET ``CachingViewer`` pattern — check the cache before calling
 through to the inner viewer, then store the result. Batched ``get_pages`` /
 ``get_thumbs`` only render the pages that are missing from the cache, so
 warm requests are essentially free.
+
+Renders of one document run one at a time: on a cache miss the request takes
+the document's lock and checks the cache again before it renders, so requests
+that arrive together, such as the browser's thumbnail requests, render a page
+once and don't run the engine on the same document in parallel.
 """
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from typing import Protocol, TypeVar
 
 from groupdocs_viewer_ui.cache.keys import (
@@ -38,12 +45,50 @@ class _Numbered(Protocol):
 _T = TypeVar("_T", bound=_Numbered)
 
 
+class _LockEntry:
+    __slots__ = ("lock", "users")
+
+    def __init__(self) -> None:
+        self.lock = asyncio.Lock()
+        # Requests that hold the lock or wait for it.
+        self.users = 0
+
+
+class FileLocks:
+    """One ``asyncio.Lock`` per file path, like the .NET ``AsyncDuplicateLock``.
+
+    An entry is dropped once no request holds or waits on it, so the table
+    holds only the documents being rendered right now.
+    """
+
+    def __init__(self) -> None:
+        self._entries: dict[str, _LockEntry] = {}
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    @asynccontextmanager
+    async def hold(self, file_path: str) -> AsyncIterator[None]:
+        entry = self._entries.get(file_path)
+        if entry is None:
+            entry = self._entries[file_path] = _LockEntry()
+        entry.users += 1
+        try:
+            async with entry.lock:
+                yield
+        finally:
+            entry.users -= 1
+            if entry.users == 0 and self._entries.get(file_path) is entry:
+                del self._entries[file_path]
+
+
 class CachingViewer:
     """Wraps any ``Viewer`` with cache-aside reads and writes against ``FileCache``."""
 
     def __init__(self, inner: Viewer, cache: FileCache):
         self._inner = inner
         self._cache = cache
+        self._locks = FileLocks()
 
     @property
     def page_extension(self) -> str:
@@ -55,23 +100,30 @@ class CachingViewer:
 
     async def get_document_info(self, creds: FileCredentials) -> DocumentInfo:
         cached = await self._cache.try_get(FILE_INFO_CACHE_KEY, creds.file_path)
-        if cached is not None:
-            return _document_info_from_bytes(cached)
-        info = await self._inner.get_document_info(creds)
-        await self._cache.set(
-            FILE_INFO_CACHE_KEY, creds.file_path, _document_info_to_bytes(info)
-        )
-        return info
+        if cached is None:
+            async with self._locks.hold(creds.file_path):
+                # NOTE: another request may have stored it while this one waited
+                cached = await self._cache.try_get(FILE_INFO_CACHE_KEY, creds.file_path)
+                if cached is None:
+                    info = await self._inner.get_document_info(creds)
+                    await self._cache.set(
+                        FILE_INFO_CACHE_KEY, creds.file_path, _document_info_to_bytes(info)
+                    )
+                    return info
+        return _document_info_from_bytes(cached)
 
     async def get_page(self, creds: FileCredentials, page_number: int) -> Page:
         key = page_cache_key(page_number, self.page_extension)
         cached = await self._cache.try_get(key, creds.file_path)
-        if cached is not None:
-            return Page(number=page_number, data=cached)
-        page = await self._inner.get_page(creds, page_number)
-        await self._cache.set(key, creds.file_path, page.data)
-        await self._cache_resources(creds.file_path, page)
-        return page
+        if cached is None:
+            async with self._locks.hold(creds.file_path):
+                cached = await self._cache.try_get(key, creds.file_path)
+                if cached is None:
+                    page = await self._inner.get_page(creds, page_number)
+                    await self._cache.set(key, creds.file_path, page.data)
+                    await self._cache_resources(creds.file_path, page)
+                    return page
+        return Page(number=page_number, data=cached)
 
     async def get_pages(
         self, creds: FileCredentials, page_numbers: Sequence[int]
@@ -88,11 +140,14 @@ class CachingViewer:
     async def get_thumb(self, creds: FileCredentials, page_number: int) -> Thumb:
         key = thumb_cache_key(page_number, self.thumb_extension)
         cached = await self._cache.try_get(key, creds.file_path)
-        if cached is not None:
-            return Thumb(number=page_number, data=cached)
-        thumb = await self._inner.get_thumb(creds, page_number)
-        await self._cache.set(key, creds.file_path, thumb.data)
-        return thumb
+        if cached is None:
+            async with self._locks.hold(creds.file_path):
+                cached = await self._cache.try_get(key, creds.file_path)
+                if cached is None:
+                    thumb = await self._inner.get_thumb(creds, page_number)
+                    await self._cache.set(key, creds.file_path, thumb.data)
+                    return thumb
+        return Thumb(number=page_number, data=cached)
 
     async def get_thumbs(
         self, creds: FileCredentials, page_numbers: Sequence[int]
@@ -108,22 +163,30 @@ class CachingViewer:
 
     async def get_pdf(self, creds: FileCredentials) -> bytes:
         cached = await self._cache.try_get(PDF_FILE_CACHE_KEY, creds.file_path)
-        if cached is not None:
-            return cached
-        pdf = await self._inner.get_pdf(creds)
-        await self._cache.set(PDF_FILE_CACHE_KEY, creds.file_path, pdf)
-        return pdf
+        if cached is None:
+            async with self._locks.hold(creds.file_path):
+                cached = await self._cache.try_get(PDF_FILE_CACHE_KEY, creds.file_path)
+                if cached is None:
+                    pdf = await self._inner.get_pdf(creds)
+                    await self._cache.set(PDF_FILE_CACHE_KEY, creds.file_path, pdf)
+                    return pdf
+        return cached
 
     async def get_page_resource(
         self, creds: FileCredentials, page_number: int, resource_name: str
     ) -> bytes:
         key = resource_cache_key(page_number, resource_name)
         cached = await self._cache.try_get(key, creds.file_path)
-        if cached is not None:
-            return cached
-        data = await self._inner.get_page_resource(creds, page_number, resource_name)
-        await self._cache.set(key, creds.file_path, data)
-        return data
+        if cached is None:
+            async with self._locks.hold(creds.file_path):
+                cached = await self._cache.try_get(key, creds.file_path)
+                if cached is None:
+                    data = await self._inner.get_page_resource(
+                        creds, page_number, resource_name
+                    )
+                    await self._cache.set(key, creds.file_path, data)
+                    return data
+        return cached
 
     # --- helpers ----------------------------------------------------------
 
@@ -147,12 +210,23 @@ class CachingViewer:
             else:
                 results[n] = wrap(n, cached)
 
-        # Second pass: render the misses in one batch and cache them.
+        # Second pass: under the document's lock, look again for the misses
+        # (another request may have rendered them meanwhile), then render the
+        # rest in one batch and cache them.
         if missing:
-            rendered = await renderer(creds, missing)
-            for entity in rendered:
-                results[entity.number] = entity
-                await cache_after_render(creds.file_path, entity)
+            async with self._locks.hold(creds.file_path):
+                still_missing: list[int] = []
+                for n in missing:
+                    cached = await self._cache.try_get(key_for(n), creds.file_path)
+                    if cached is None:
+                        still_missing.append(n)
+                    else:
+                        results[n] = wrap(n, cached)
+                if still_missing:
+                    rendered = await renderer(creds, still_missing)
+                    for entity in rendered:
+                        results[entity.number] = entity
+                        await cache_after_render(creds.file_path, entity)
 
         return [results[n] for n in numbers]
 

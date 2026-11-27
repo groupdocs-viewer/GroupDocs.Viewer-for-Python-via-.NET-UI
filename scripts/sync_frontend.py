@@ -53,13 +53,15 @@ def main() -> int:
     except (subprocess.CalledProcessError, FileNotFoundError):
         commit = describe = commit_date = "unknown"
 
-    VERSION_FILE.write_text(
-        "source: https://github.com/groupdocs-viewer/GroupDocs.Viewer-for-.NET-UI\n"
-        f"commit: {commit}\n"
-        f"tag: {describe}\n"
-        f"date: {commit_date}\n"
-        f"synced: {date.today()}\n",
-        encoding="utf-8",
+    # NOTE: binary mode, so that the file has LF line endings on Windows too
+    VERSION_FILE.write_bytes(
+        (
+            "source: https://github.com/groupdocs-viewer/GroupDocs.Viewer-for-.NET-UI\n"
+            f"commit: {commit}\n"
+            f"tag: {describe}\n"
+            f"date: {commit_date}\n"
+            f"synced: {date.today()}\n"
+        ).encode()
     )
 
     count = sum(1 for p in DEST.rglob("*") if p.is_file())

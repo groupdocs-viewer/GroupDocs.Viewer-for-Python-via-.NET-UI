@@ -7,7 +7,8 @@ Replace the GroupDocs logo with your own and inject custom CSS to restyle the SP
 - Sets `ui_title="MyApp Document Viewer"` (browser tab + SPA header)
 - Hides the small square logo via `hide_logo_image=True`
 - Replaces the wordmark (`logo-text.svg`) with `branding/custom-logo.svg`
-- Splices `branding/custom.css` into the SPA's `<head>` via `custom_css`
+- Splices `branding/custom.css` into the page via `custom_css`, at the start of `<body>`, after the SPA's own stylesheet, so its rules win
+- Gives the dark theme its own colors under `:root[data-theme="dark"]`
 
 The same `Config` knobs let you replace either logo, hide either logo, change the page title, or inject `<script>` tags via `custom_js`.
 

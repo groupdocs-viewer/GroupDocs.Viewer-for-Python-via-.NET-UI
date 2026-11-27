@@ -10,7 +10,7 @@
 
 A web UI for [`groupdocs-viewer-net`](https://pypi.org/project/groupdocs-viewer-net/) — view 190+ document and image formats in a browser. Mount inside an existing FastAPI / Flask / Django app, or run standalone via the bundled CLI.
 
-The frontend is the same battle-tested Angular SPA from the [GroupDocs.Viewer for .NET UI](https://github.com/groupdocs-viewer/GroupDocs.Viewer-for-.NET-UI) project, vendored into this package — one `pip install` and you're done.
+The frontend is the same battle-tested Angular SPA from the [GroupDocs.Viewer for .NET UI](https://github.com/groupdocs-viewer/GroupDocs.Viewer-for-.NET-UI) project (26.10.0, on Angular 22), vendored into this package — one `pip install` and you're done.
 
 ## Install
 
@@ -73,10 +73,14 @@ Config(
     preload_pages=3,
     initial_zoom="Fit Page",      # or "Fit Width", "Fit Height", "100%", "75%", etc.
     enable_thumbnails=True,
+    enable_rotate=True,           # rotate buttons in the toolbar
+    default_theme="light",        # or "dark", or "auto" to follow the operating system
     ui_title="My Document Viewer",
     custom_css="<style>:root { --c-bg-brand: #0d9488; }</style>",
 )
 ```
+
+The toolbar's theme switcher (`enable_theme_switcher`) lets each user pick light or dark; the choice is kept in the browser. Dark-theme colors in `custom_css` go under `:root[data-theme="dark"]`. Uploads (`enable_file_upload`) are capped at `max_upload_size_bytes`, 30 MB by default, and an upload by URL only fetches from public internet addresses.
 
 ## Storage backends
 
@@ -85,6 +89,25 @@ Built-in: `LocalFileStorage`, `S3FileStorage` (`[s3]` extra), `AzureBlobFileStor
 ## Cache backends
 
 Built-in: `InMemoryCache`, `LocalFileCache`, `RedisCache` (`[redis]` extra). When you supply both `viewer` and `cache` to `create_app()`, the viewer is auto-wrapped in a `CachingViewer` decorator — no manual composition required. Implement the [`FileCache`](./src/groupdocs_viewer_ui/cache/protocol.py) protocol for custom backends. See [`examples/06_custom_cache/`](./examples/06_custom_cache/) for a TTL wrapper.
+
+Thumbnails are rendered when the browser asks for them, and the browser asks for one for every page it shows, even with the thumbnail pane closed.
+
+## Render options
+
+`SelfHostViewer` takes a function per output type, called on the engine's options object before each render: `configure_html_view_options`, `configure_png_view_options` and `configure_pdf_view_options`. For example, to optimize the PDFs it renders:
+
+```python
+from groupdocs.viewer.options import PdfOptimizationOptions
+
+def optimize_pdf(options):
+    optimization = PdfOptimizationOptions()
+    optimization.optimize_spreadsheets = True
+    options.pdf_optimization_options = optimization
+
+viewer = SelfHostViewer(storage=storage, configure_pdf_view_options=optimize_pdf)
+```
+
+The cache does not know about these options: clear it after changing them.
 
 ## Authentication
 
@@ -98,7 +121,7 @@ async def require_session(request):
 app = create_app(..., auth_check=require_session)
 ```
 
-The check runs before every `/viewer-api/*` request. `/health`, the SPA, and static assets are deliberately not guarded — wrap the whole app yourself if you need broader scope. See [`examples/07_auth/`](./examples/07_auth/) for session-cookie + bearer-token patterns.
+The check runs before every `/viewer-api/*` request. `/health`, the SPA, and static assets are deliberately not guarded — wrap the whole app yourself if you need broader scope. Refuse with 401, not 403: the viewer answers a 403 from the API by asking for the document's password. See [`examples/07_auth/`](./examples/07_auth/) for session-cookie + bearer-token patterns.
 
 For rate limiting, pair with [`slowapi`](https://github.com/laurentS/slowapi) or [`asgi-ratelimit`](https://github.com/abersheeran/asgi-ratelimit) as standard Starlette middleware.
 
@@ -116,10 +139,10 @@ For rate limiting, pair with [`slowapi`](https://github.com/laurentS/slowapi) or
 
 ## Linux
 
-`groupdocs-viewer-net` needs fonts and `fontconfig` for rendering (no `libgdiplus` since 26.9). The bundled `Dockerfile` installs them; for bare metal:
+`groupdocs-viewer-net` needs ICU, fonts and `fontconfig` for rendering (no `libgdiplus` since 26.9). The bundled `Dockerfile` installs them; for bare metal:
 
 ```bash
-sudo apt-get install -y libfontconfig1 fontconfig fonts-liberation fonts-dejavu
+sudo apt-get install -y libicu-dev libfontconfig1 fontconfig fonts-liberation fonts-dejavu
 # MS Project (MPP/MPT/MPX) also needs the Microsoft core fonts (Debian: enable "contrib"):
 sudo apt-get install -y ttf-mscorefonts-installer
 ```
@@ -136,7 +159,7 @@ On Linux/macOS `groupdocs-viewer-net` runs the cross-platform build of the engin
 
 ```bash
 pip install -e ".[dev]"
-pytest                         # 107 passing (~21s; 5 e2e tests render a real DOCX)
+pytest                         # 367 passing, 1 skipped by platform (5 e2e tests render a real DOCX)
 ruff check src tests
 mypy src
 ```

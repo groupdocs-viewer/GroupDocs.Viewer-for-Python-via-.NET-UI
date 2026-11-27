@@ -11,6 +11,11 @@ import hashlib
 import shutil
 from pathlib import Path
 
+# NOTE: the message must not include the path, it can reach the client
+_ACCESS_DENIED = (
+    "Access to the path is denied. The cache entry must be inside the cache folder."
+)
+
 
 class LocalFileCache:
     def __init__(self, root: str | Path):
@@ -29,7 +34,21 @@ class LocalFileCache:
     # --- sync helpers -----------------------------------------------------
 
     def _path_for(self, cache_key: str, file_path: str) -> Path:
-        return self._dir_for(file_path) / cache_key
+        # Cache keys are file names: "p1.html", or "p1_styles.css" for a page
+        # resource, whose name comes from the client. A key that is not a plain
+        # file name, or that resolves outside its entry's folder, is refused.
+        if (
+            not cache_key
+            or cache_key in (".", "..")
+            or "/" in cache_key
+            or "\\" in cache_key
+        ):
+            raise PermissionError(_ACCESS_DENIED)
+        directory = self._dir_for(file_path).resolve()
+        path = (directory / cache_key).resolve()
+        if path.parent != directory:
+            raise PermissionError(_ACCESS_DENIED)
+        return path
 
     def _dir_for(self, file_path: str) -> Path:
         digest = hashlib.sha256(file_path.encode("utf-8")).hexdigest()[:32]

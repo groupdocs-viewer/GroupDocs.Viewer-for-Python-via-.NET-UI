@@ -18,27 +18,31 @@ class _CamelModel(BaseModel):
 
 
 # --- Requests -----------------------------------------------------------------
+#
+# ``file`` defaults to "" so that a body without it reaches the endpoint, which
+# answers 400 "File is required." as the .NET UI does, before calling the viewer.
 
 
 class ListDirRequest(_CamelModel):
-    path: str = ""
+    # None is the storage root, as in the .NET UI
+    path: str | None = ""
 
 
 class ViewDataRequest(_CamelModel):
-    file: str
+    file: str = ""
     file_type: str | None = None
     password: str | None = None
 
 
 class CreatePagesRequest(_CamelModel):
-    file: str
+    file: str = ""
     file_type: str | None = None
     password: str | None = None
     pages: list[int]
 
 
 class CreatePdfRequest(_CamelModel):
-    file: str
+    file: str = ""
     file_type: str | None = None
     password: str | None = None
 

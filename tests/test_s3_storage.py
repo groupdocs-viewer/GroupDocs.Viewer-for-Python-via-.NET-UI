@@ -180,6 +180,57 @@ async def test_write_strips_path_separators(fake_s3):
     assert "escape.txt" in client.objects
 
 
+def _counting(factory):
+    """Wrap a client factory to count the clients opened, i.e. requests sent."""
+    opened: list[bool] = []
+
+    @asynccontextmanager
+    async def counting_factory():
+        opened.append(True)
+        async with factory() as client:
+            yield client
+
+    return opened, counting_factory
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "file_path", ["..", "../other/secret.txt", "folder/../../other/secret.txt"]
+)
+async def test_read_file_with_parent_segments_raises_without_sending_request(
+    fake_s3, file_path
+):
+    client, factory = fake_s3
+    client.objects["other/secret.txt"] = b"secret"
+    opened, counting_factory = _counting(factory)
+    storage = S3FileStorage("bk", prefix="docs", client_factory=counting_factory)
+    with pytest.raises(PermissionError):
+        await storage.read_file(file_path)
+    assert opened == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("file_name", ["..", "sub/..", "..\\"])
+async def test_write_file_with_parent_segments_raises_without_sending_request(
+    fake_s3, file_name
+):
+    client, factory = fake_s3
+    opened, counting_factory = _counting(factory)
+    storage = S3FileStorage("bk", prefix="docs", client_factory=counting_factory)
+    with pytest.raises(PermissionError):
+        await storage.write_file(file_name, b"x", rewrite=True)
+    assert opened == []
+    assert client.objects == {}
+
+
+@pytest.mark.asyncio
+async def test_read_file_with_nested_path_reads_the_key_under_the_prefix(fake_s3):
+    client, factory = fake_s3
+    client.objects["docs/folder/a.docx"] = b"nested"
+    storage = S3FileStorage("bk", prefix="docs", client_factory=factory)
+    assert await storage.read_file("folder/a.docx") == b"nested"
+
+
 def test_construction_without_factory_raises_helpful_error_when_aioboto3_missing(monkeypatch):
     """If aioboto3 isn't installed, opening the client should raise an actionable error."""
     import sys

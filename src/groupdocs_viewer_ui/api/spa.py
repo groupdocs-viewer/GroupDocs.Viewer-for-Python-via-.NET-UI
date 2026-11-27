@@ -20,6 +20,9 @@ def build_window_config(config: Config) -> dict[str, Any]:
     Field names and value casing match the .NET serialization (see
     ``UIResourceExtensions.SerializeWindowConfig`` in the .NET repo) so the
     vendored Angular SPA is drop-in.
+
+    The app calls a thumbnails API only when ``apiEndpointConfig`` names one,
+    and this backend has none: thumbnails come from each page's ``thumbUrl``.
     """
     api_endpoint = "/" + config.api_path.strip("/")
     api_endpoint_config = {
@@ -44,6 +47,11 @@ def build_window_config(config: Config) -> dict[str, Any]:
         "enableFileUpload": config.enable_file_upload,
         "enableFileBrowser": config.enable_file_browser,
         "enableContextMenu": config.enable_context_menu,
+        "enableRotate": config.enable_rotate,
+        "enableThemeSwitcher": config.enable_theme_switcher,
+        # NOTE: without this key the app follows the OS theme; None sends
+        # "light", as the .NET UI does for a null DefaultTheme
+        "defaultTheme": config.default_theme or "light",
         "enableZoom": config.enable_zoom,
         "enableSearch": config.enable_search,
         "enableFileName": config.enable_file_name,

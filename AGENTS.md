@@ -28,7 +28,7 @@ The user-facing [`README.md`](./README.md) covers the marketing summary. **Use t
 
 The package is a Starlette ASGI app composed of:
 
-- **A vendored Angular SPA** at `src/groupdocs_viewer_ui/frontend/` — same compiled bundle the .NET project ships. Served as static files; `index.html` is rendered through a small template that injects a JSON config block read by `window.groupdocs.viewer`.
+- **A vendored Angular SPA** at `src/groupdocs_viewer_ui/frontend/` — same compiled bundle the .NET project ships (GroupDocs.Viewer UI 26.10.0, Angular 22.2.6; `FRONTEND_VERSION` records the commit, `scripts/sync_frontend.py` refreshes it). Served as static files; `index.html` is rendered through a small template that injects a JSON config block read by `window.groupdocs.viewer`.
 - **9 HTTP endpoints** under `Config.api_path` (default `/viewer-api`) that match the .NET `ViewerController` wire format byte-for-byte. The vendored SPA talks to these unchanged.
 - **Three Protocol-shaped extension seams**: `FileStorage` (where documents live), `FileCache` (where rendered output is persisted), and `Viewer` (the rendering engine itself).
 - **A `CachingViewer` decorator** that wraps any `Viewer` with cache-aside reads/writes against a `FileCache`. Auto-applied by `create_app()` when both `viewer` and `cache` are supplied.
@@ -138,6 +138,8 @@ The image above labels each piece of SPA chrome the toggles below control. Local
 | `enable_search` | Search button (HTML mode only) |
 | `enable_page_selector` | Page-number input |
 | `enable_zoom` | Zoom selector |
+| `enable_rotate` | Rotate buttons and their keyboard shortcuts (rotation happens in the browser; nothing is rendered again) |
+| `enable_theme_switcher` | Light/dark theme button |
 | `enable_file_name` | File name in header |
 | `enable_print` | Print button |
 | `enable_download_pdf` | Download PDF button |
@@ -156,12 +158,28 @@ The image above labels each piece of SPA chrome the toggles below control. Local
 
 Default language can be overridden via `?lang=de` query string.
 
+### Theme
+
+| Field | Default | Notes |
+|---|---|---|
+| `default_theme` | `"light"` | `"light"`, `"dark"`, or `"auto"` to follow the operating system (the `Theme` literal). `None` means `"light"`. |
+
+A theme the user picks with the theme button is kept in the browser and wins over `default_theme`; with `enable_theme_switcher=False` the UI always opens in `default_theme`. The SPA refuses to start when `enableRotate` or `enableThemeSwitcher` isn't a boolean or the theme isn't one of the three, so `create_app()` checks these settings (`validate_config`) and raises `TypeError` / `ValueError` instead.
+
+### Uploads
+
+| Field | Default | Notes |
+|---|---|---|
+| `max_upload_size_bytes` | `30_000_000` | Largest file `/upload-file` accepts, sent directly or by URL. `None` for no limit. A larger file gets 500 "The file is larger than the maximum upload size." |
+
+A direct upload is read by Starlette before the size check, so also limit request bodies in your reverse proxy. An upload by URL takes absolute `http`/`https` URLs only, resolves the host on every connection, redirects included (at most 5), and connects only to public internet addresses: loopback, private, link-local (cloud metadata at `169.254.169.254`), shared, benchmarking, documentation and multicast ranges are refused, and an IPv6 address that embeds an IPv4 one is judged by it. Proxy environment variables are ignored, and the whole download has 100 seconds.
+
 ### Branding
 
 | Field | Default | Notes |
 |---|---|---|
-| `custom_css` | `""` | HTML block spliced into `<head>`. Wrap in `<style>` tags yourself. |
-| `custom_js` | `""` | HTML block spliced before the closing `<gd-viewer>` tag. |
+| `custom_css` | `""` | HTML block spliced at the start of `<body>`, after the SPA's stylesheet, so its rules win. Wrap in `<style>` tags yourself. Dark-theme colors go under `:root[data-theme="dark"]`. |
+| `custom_js` | `""` | HTML block spliced after `</gd-viewer>`, before the SPA's own scripts. |
 | `hide_logo_image` | `False` | Replaces logo with empty SVG |
 | `custom_logo_image_path` | `None` | Path to SVG; serves at `/viewer/assets/ui/logo-image.svg` |
 | `hide_logo_text` | `False` | Same as above for the wordmark |
@@ -197,7 +215,7 @@ from groupdocs_viewer_ui.storage.local import LocalFileStorage
 storage = LocalFileStorage("./Files")
 ```
 
-Path-traversal protected (attempts to escape the root raise `PermissionError`). Hidden files (dot-prefixed) are skipped from listings.
+Paths are resolved inside the root, links included: a path that ends up outside it, a drive-qualified path on Windows (`C:file.docx`) or a path with a NUL character raises `PermissionError` with a fixed message that names no path. Uploads land flat at the root, and `..` is refused as a file name. Hidden files (dot-prefixed) are skipped from listings.
 
 ### `S3FileStorage` (`[s3]` extra)
 
@@ -220,6 +238,8 @@ storage = AzureBlobFileStorage(
 ```
 
 Pass `container_factory=` for SAS-token wiring or test fakes.
+
+Both cloud storages refuse a path with a `..` segment (`PermissionError`) before any request is sent: Azure resolves such segments in the blob URL, so `../other/file.docx` would read from the `other` container, and either could leave `prefix`.
 
 ### Custom storage
 
@@ -263,6 +283,8 @@ Cache keys follow .NET conventions (see [`cache/keys.py`](./src/groupdocs_viewer
 
 `CachingViewer` handles JSON serialization for `DocumentInfo`. Pages, thumbs, PDFs, and resources are stored as raw bytes.
 
+Renders of one document run one at a time: on a cache miss the request takes the document's lock and checks the cache again before rendering, so the requests the browser sends together, such as one thumbnail per page shown, render each page once.
+
 ### `InMemoryCache`, `LocalFileCache`, `RedisCache`
 
 ```python
@@ -304,8 +326,32 @@ SelfHostViewer(
     thumb_width=300,                        # px width for thumbnails
     html_external_resources=False,          # see below
     resource_url_template_factory=None,     # required if html_external_resources=True
+    configure_html_view_options=None,       # see "View options" below
+    configure_png_view_options=None,
+    configure_pdf_view_options=None,
 )
 ```
+
+### View options
+
+Each `configure_*_view_options` callable is called on the engine's options object built for every render, before the render, so anything it sets takes effect:
+
+- `configure_html_view_options`: HTML pages. In HTML mode the document info (page count and sizes) is taken from these options, and the thumbnails get their document settings (`spreadsheet_options`, `render_hidden_pages`, ...), so pages, thumbnails and page count agree.
+- `configure_png_view_options`: PNG pages in image mode, whose document info is then taken from these options, and every thumbnail, which keeps `thumb_width`.
+- `configure_pdf_view_options`: the PDF for download and printing.
+
+```python
+from groupdocs.viewer.options import PdfOptimizationOptions
+
+def optimize_pdf(options):
+    optimization = PdfOptimizationOptions()
+    optimization.optimize_spreadsheets = True
+    options.pdf_optimization_options = optimization
+
+viewer = SelfHostViewer(storage=storage, configure_pdf_view_options=optimize_pdf)
+```
+
+The callables run in a worker thread. A `FileCache` doesn't know about them: clear it after changing them.
 
 ### HTML embedded vs external resources
 
@@ -349,7 +395,9 @@ The `auth_check` runs ONLY for requests under `Config.api_path` (default `/viewe
 - `/viewer/<asset>` (static assets)
 - Any other route the user mounts
 
-To guard the broader scope, wrap the whole returned Starlette app in your own middleware.
+To guard the broader scope, wrap the whole returned Starlette app in your own middleware, with the same check for the SPA and the API.
+
+**Refuse with 401, never 403.** The SPA answers a 403 from the API by asking for the document's password, which is how it handles password-protected documents (see [Password handling](#password-handling)).
 
 ### Pattern: session cookie (works with the SPA out of the box)
 
@@ -369,7 +417,7 @@ async def require_bearer(request: Request) -> None:
     if not auth.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing bearer token")
     if auth[7:] not in VALID_TOKENS:
-        raise HTTPException(status_code=403, detail="Invalid token")
+        raise HTTPException(status_code=401, detail="Invalid token")
 ```
 
 The SPA does NOT inject `Authorization` headers natively — bearer tokens work for `curl` / API clients but not for browser-driven viewer flows. Use cookies for SPA, tokens for API-only callers, or both at once (`examples/07_auth/`).
@@ -419,7 +467,18 @@ All shapes match the .NET `GroupDocs.Viewer.UI.Api.Models` namespace byte-for-by
 }
 ```
 
-`pageUrl` is `null` for pages that haven't been rendered yet. `thumbUrl` is `null` outside HTML mode (image mode has no separate thumb stream).
+`pageUrl` is `null` for pages that haven't been rendered yet. `thumbUrl` is `null` outside HTML mode (image mode has no separate thumb stream). `view-data` and `create-pages` return `thumbUrl` without rendering the thumbnail: `/get-thumb` renders it when the browser requests it, and the browser requests one for every page it shows, even with the thumbnail pane closed.
+
+### Errors
+
+Checked in this order, as in the .NET UI, before the storage or the viewer is called:
+
+- A disabled feature: 500 with its text, e.g. "Uploading files is disabled."
+- `list-dir`, `view-data`, `create-pages` and `create-pdf` without a JSON body that fits the request: 400 "Request body is missing or is not valid JSON."
+- No `file`, in the body or the query string: 400 "File is required."
+- `get-resource` with a resource name that contains `/` or `\`: 404 "Resource was not found".
+
+A failure afterwards gets 500 with the endpoint's fixed text, e.g. "Failed to retrieve document pages.", and a file-system error gets a generic text that names no server path: "File '<name>' was not found.", "Access to the file or folder is denied." or "File could not be accessed." `upload-file` answers 500 "Only absolute HTTP and HTTPS URLs can be uploaded.", "Uploading files from internal network addresses is not allowed." or "The file is larger than the maximum upload size." for an upload it refuses, and "Failed to upload document." for any other failure.
 
 ### Password handling
 
@@ -523,10 +582,10 @@ If you ever refactor this and think "the framework can handle this exception" �
 
 ### `groupdocs-viewer-net` Linux dependencies
 
-On Linux, `groupdocs-viewer-net` needs fonts and `fontconfig` (no `libgdiplus` since 26.9). The bundled `Dockerfile` installs them; bare-metal Linux users need:
+On Linux, `groupdocs-viewer-net` needs ICU, fonts and `fontconfig` (no `libgdiplus` since 26.9). Without ICU the process exits with code 134 and "Couldn't find a valid ICU package" at the first render, with no Python exception. The bundled `Dockerfile` installs them; bare-metal Linux users need:
 
 ```bash
-sudo apt-get install -y libfontconfig1 fontconfig fonts-liberation fonts-dejavu
+sudo apt-get install -y libicu-dev libfontconfig1 fontconfig fonts-liberation fonts-dejavu
 sudo apt-get install -y ttf-mscorefonts-installer   # needed for MS Project (MPP/MPT/MPX)
 ```
 
@@ -544,7 +603,7 @@ MS Project files fail with `Cannot find fallback font 'Generic Sans Serif'` unle
 
 ```bash
 pip install -e ".[dev]"
-pytest                         # 107 passing, ~21s
+pytest                         # 367 passing, 1 skipped by platform; the 5 e2e tests take most of a minute
 ```
 
 Test layout:
@@ -554,18 +613,23 @@ Test layout:
 | `test_config.py` | Config defaults |
 | `test_contracts.py` | Pydantic JSON shape (camelCase) |
 | `test_url_builder.py` | URL construction with/without absolute URLs, resource templates |
-| `test_local_storage.py` | LocalFileStorage CRUD + path traversal protection |
+| `test_index_page.py` | The window config the SPA starts with: rotate and theme settings, their validation, where custom CSS/JS land |
+| `test_embedded_app.py` | The vendored app: template placeholders, Angular version, logo assets |
+| `test_local_storage.py` | LocalFileStorage CRUD + paths kept inside the root (links, drive letters, NUL) |
+| `test_storage_paths.py` | The `..` check of the cloud storages |
 | `test_s3_storage.py` | S3FileStorage via hand-rolled S3 fake (no moto required) |
 | `test_azure_storage.py` | AzureBlobFileStorage via hand-rolled container fake |
+| `test_url_download.py` | Upload by URL: the public-address table, redirects, the size cap (fake DNS and network, `fake_network.py`) |
 | `test_cache_memory.py` | InMemoryCache |
 | `test_cache_local.py` | LocalFileCache, including disk-survival across instances |
 | `test_redis_cache.py` | RedisCache via `fakeredis` |
 | `test_caching_viewer.py` | CachingViewer cache-aside, batched gets, auto-wrap |
-| `test_routes.py` | All 9 endpoints with FakeViewer |
+| `test_routes.py` | All 9 endpoints with FakeViewer, their 400/404/500 texts and the upload cap |
 | `test_app_wiring.py` | SPA serving, static assets, logo override, /health |
-| `test_auth_hook.py` | auth_check scope (only `/viewer-api/*`) and behaviour |
+| `test_auth_hook.py` | auth_check scope (only `/viewer-api/*`, every one of the 9 routes) and behaviour |
 | `test_cli.py` | CLI version + arg validation (does NOT actually start uvicorn) |
 | `test_selfhost_external.py` | Structural tests for HTML-external mode (no real render) |
+| `test_selfhost_options.py` | The `configure_*_view_options` hooks, with a fake `groupdocs.viewer` |
 | `test_e2e.py` | **Real `groupdocs.viewer` rendering** through the full HTTP stack — auto-skips when the lib isn't installed |
 
 When changing anything that touches the rendering path, run the E2E suite. It's the only thing that exercises real document parsing — everything else uses `FakeViewer`.

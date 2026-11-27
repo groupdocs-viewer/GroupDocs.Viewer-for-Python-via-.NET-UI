@@ -19,7 +19,7 @@ from groupdocs_viewer_ui.api.routes import build_api_routes
 from groupdocs_viewer_ui.api.spa import FRONTEND_DIR, make_index_handler
 from groupdocs_viewer_ui.api.url_builder import ApiUrlBuilder
 from groupdocs_viewer_ui.cache.protocol import FileCache
-from groupdocs_viewer_ui.config import Config
+from groupdocs_viewer_ui.config import Config, validate_config
 from groupdocs_viewer_ui.storage.protocol import FileStorage
 from groupdocs_viewer_ui.viewer.caching import CachingViewer
 from groupdocs_viewer_ui.viewer.protocol import Viewer
@@ -103,8 +103,12 @@ def create_app(
 
     ``storage`` and ``viewer`` are required in production but kept optional
     for tests of pieces that don't exercise the rendering path.
+
+    Raises ``TypeError`` or ``ValueError`` for a ``config`` setting the viewer
+    app can't start with, see ``validate_config``.
     """
     config = config or Config()
+    validate_config(config)
     url_builder = ApiUrlBuilder(
         api_path=config.api_path,
         use_absolute_urls=config.use_absolute_urls,

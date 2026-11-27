@@ -16,6 +16,9 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 RenderingMode = Literal["html", "image"]
+# The theme the UI opens with. "auto" follows the light or dark setting of the
+# operating system. Matches the .NET ``Theme.Value`` strings.
+Theme = Literal["auto", "light", "dark"]
 ZoomLevel = Literal[
     "Fit Page",
     "Fit Width",
@@ -60,6 +63,9 @@ class Config:
     enable_file_browser: bool = True
     enable_context_menu: bool = True
     enable_zoom: bool = True
+    # Rotate buttons that turn all pages 90 degrees; False also turns off
+    # their keyboard shortcuts. Rotation happens in the browser only.
+    enable_rotate: bool = True
     enable_search: bool = True
     enable_file_name: bool = True
     enable_thumbnails: bool = True
@@ -73,6 +79,17 @@ class Config:
     # Localization
     default_language: str = "en"
     supported_languages: list[str] = field(default_factory=lambda: ["en"])
+
+    # Theme. Once a user picks a theme with the theme button, the browser
+    # remembers it and uses it instead of ``default_theme``. With the button
+    # hidden, the UI always opens in ``default_theme``. None means "light".
+    enable_theme_switcher: bool = True
+    default_theme: Theme | None = "light"
+
+    # Uploads: the largest file, in bytes, that can be uploaded directly or by
+    # URL. None for no limit. The default is the request body limit of the
+    # .NET UI's server (Kestrel), 30,000,000 bytes.
+    max_upload_size_bytes: int | None = 30_000_000
 
     # Hosting / API routing
     ui_path: str = "/viewer"
@@ -96,3 +113,30 @@ class Config:
 
     # HTTP response cache for rendered pages/thumbs (seconds)
     response_cache_duration_seconds: int = 0
+
+
+_THEMES = ("auto", "light", "dark")
+
+
+def validate_config(config: Config) -> None:
+    """Raise for settings the viewer app can't start with, or that make no sense.
+
+    The app stops with an error in the browser when ``enableRotate`` or
+    ``enableThemeSwitcher`` isn't a boolean, or ``defaultTheme`` isn't one of
+    "auto", "light" and "dark", so these are checked when the app is created.
+    """
+    for name in ("enable_rotate", "enable_theme_switcher"):
+        value = getattr(config, name)
+        if not isinstance(value, bool):
+            raise TypeError(f"Config.{name} must be True or False, got {value!r}.")
+    theme = config.default_theme
+    if theme is not None and theme not in _THEMES:
+        raise ValueError(
+            f"Config.default_theme must be 'auto', 'light' or 'dark', got {theme!r}."
+        )
+    size = config.max_upload_size_bytes
+    if size is not None and (isinstance(size, bool) or not isinstance(size, int) or size < 0):
+        raise ValueError(
+            "Config.max_upload_size_bytes must be None or a non-negative int, "
+            f"got {size!r}."
+        )

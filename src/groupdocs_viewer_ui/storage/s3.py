@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import PurePosixPath
 from typing import Any
 
+from groupdocs_viewer_ui.storage.paths import ensure_no_parent_segments
 from groupdocs_viewer_ui.storage.protocol import FileSystemEntry
 
 
@@ -20,6 +21,10 @@ class S3FileStorage:
     config, IAM role). Pass a custom ``client_factory`` to use specific
     credentials, an alternate endpoint (LocalStack), or to inject a fake
     in tests.
+
+    Object keys come from the client: a path with a ``..`` segment raises
+    ``PermissionError`` before any request is sent, as some S3-compatible
+    services resolve such segments and the key could leave ``prefix``.
     """
 
     def __init__(
@@ -72,8 +77,9 @@ class S3FileStorage:
         return dirs + files
 
     async def read_file(self, file_path: str) -> bytes:
+        key = self._key(ensure_no_parent_segments(file_path))
         async with self._client() as s3:
-            resp = await s3.get_object(Bucket=self.bucket, Key=self._key(file_path))
+            resp = await s3.get_object(Bucket=self.bucket, Key=key)
             body = resp["Body"]
             try:
                 # aioboto3 / botocore body objects return Any from read().
@@ -89,7 +95,10 @@ class S3FileStorage:
         self, file_name: str, data: bytes, *, rewrite: bool = False
     ) -> str:
         # Strip path separators for safety — uploads land flat under the prefix.
-        clean_name = PurePosixPath(file_name.replace("\\", "/")).name
+        # A name of ".." survives the strip, so it is refused.
+        clean_name = ensure_no_parent_segments(
+            PurePosixPath(file_name.replace("\\", "/")).name
+        )
 
         async with self._client() as s3:
             target_name = (

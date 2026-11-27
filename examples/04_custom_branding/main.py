@@ -21,7 +21,7 @@ app = create_app(
         # Hide the square logo and replace the wordmark with our own SVG.
         hide_logo_image=True,
         custom_logo_text_path=str(ROOT / "branding" / "custom-logo.svg"),
-        # Splice an inline <style> block into the SPA's <head>.
+        # An inline <style> block, placed after the SPA's own stylesheet.
         custom_css=f"<style>{custom_css}</style>",
     ),
     storage=storage,
